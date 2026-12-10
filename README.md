@@ -2,7 +2,13 @@
 
 A free, open-source Pomodoro timer for macOS that also looks after your eyes.
 
-![Break screen](docs/break.png)
+<p align="center">
+  <img src="docs/timer.png" width="49%" alt="Timer">
+  <img src="docs/reports.png" width="49%" alt="Reports">
+</p>
+<p align="center">
+  <img src="docs/break.png" width="80%" alt="Full-screen break with eye exercises">
+</p>
 
 ## Features
 
