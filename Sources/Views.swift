@@ -482,7 +482,7 @@ struct SettingsView: View {
                 Picker("When I'm back at the Mac and focus isn't running", selection: $store.settings.onReturn) {
                     ForEach(ReturnAction.allCases) { Text($0.label).tag($0) }
                 }
-                Text("After a break, or after sleep paused focus. “Remind me” shows the Ready screen again every 3 min while you're using the Mac.")
+                Text("After a break, or after sleep paused focus. A finished break always asks first: the Ready screen comes back every 3 min while you're using the Mac. “Start focus” only resumes focus that sleep paused.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Off-screen mode: keep focus running when the screen is off", isOn: $store.settings.offScreen)
                 Toggle("Play sounds", isOn: $store.settings.playSounds)

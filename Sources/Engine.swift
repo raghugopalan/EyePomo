@@ -138,15 +138,19 @@ final class PomodoroEngine: ObservableObject {
 
     // MARK: Controls
 
-    func start() {
+    /// `from`: when the phase really began. A phase that ran out while you were away
+    /// starts the next one from that moment, so time away counts toward it.
+    func start(from: Date? = nil) {
         if phase == .idle { prepare(.focus) }
         if phase == .focus && isFresh { activeProjectId = store.selectedProjectId }
         guard !isRunning else { return }
         awaitingStart = false
         if phase == .focus { overlay.hide() }   // closes the "ready to work?" screen
-        endDate = Date().addingTimeInterval(remaining)
+        let end = (from ?? Date()).addingTimeInterval(remaining)
+        endDate = end
         isRunning = true
-        if phase.isBreak && settings.fullScreenBreaks { showOverlay(.breakTime) }
+        // A break that already ended while you were away goes straight to "ready".
+        if phase.isBreak && settings.fullScreenBreaks && end > Date() { showOverlay(.breakTime) }
     }
 
     func pause() {
@@ -177,7 +181,7 @@ final class PomodoroEngine: ObservableObject {
 
     func skip() {
         guard canSkip else { return }
-        finish(natural: false)
+        finish(natural: false, endedAt: Date())
     }
 
     func extendBreak(_ seconds: TimeInterval) {
@@ -231,26 +235,30 @@ final class PomodoroEngine: ObservableObject {
             nextEyeIn = nil
         }
 
-        if remaining <= 0 { finish(natural: true) }
+        if remaining <= 0 { finish(natural: true, endedAt: end) }
     }
 
-    private func finish(natural: Bool) {
+    private func finish(natural: Bool, endedAt: Date) {
         endEyeRest(sound: false)
+        // Ran out while the Mac was asleep: only chime for what's happening now.
+        let stale = Date().timeIntervalSince(endedAt) > 5
         switch phase {
         case .focus:
             // Only a real pomodoro (finished, or at least half done) counts toward the long break.
             let counted = natural || focusElapsed >= total * 0.5
             logFocus()
             if counted { cycleCount += 1 }
-            if natural { play("Glass") }
+            if natural && !stale { play("Glass") }
             let next: Phase = counted && cycleCount % max(1, settings.longBreakEvery) == 0 ? .longBreak : .shortBreak
             prepare(next)
-            if settings.autoStartBreak { start() }
+            // Time away after focus ended is break time.
+            if settings.autoStartBreak { start(from: endedAt) }
         case .shortBreak, .longBreak:
-            if natural { play("Hero") }
+            if natural && !stale { play("Hero") }
             if phase == .longBreak { cycleCount = 0 }
             prepare(.focus)
-            if settings.autoStartFocus { start(); return }
+            // Only off-screen mode counts time away as focus.
+            if settings.autoStartFocus { start(from: settings.offScreen ? endedAt : nil); return }
             awaitingStart = true
             lastNudge = Date()
             if natural { showReady() } else { NSApp.activate(ignoringOtherApps: true) }
@@ -273,7 +281,9 @@ final class PomodoroEngine: ObservableObject {
               now.timeIntervalSince(lastActivityCheck) >= 1 else { return }
         lastActivityCheck = now
         guard userIdleSeconds < 3 else { return }
-        switch settings.onReturn {
+        // After a break, always ask before starting focus; "Start focus" only resumes paused focus.
+        let action: ReturnAction = isFresh && settings.onReturn == .start ? .remind : settings.onReturn
+        switch action {
         case .start:
             play("Glass")
             start()
