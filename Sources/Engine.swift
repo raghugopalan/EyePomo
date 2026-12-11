@@ -48,6 +48,8 @@ final class PomodoroEngine: ObservableObject {
     /// Focus is ready but not started (a break just ended, or sleep paused it).
     /// While true, coming back to the Mac starts focus or brings up a reminder.
     @Published private(set) var awaitingStart = false
+    /// Counts phases that ran out on their own (drives the "done" glow).
+    @Published private(set) var finishCount = 0
 
     let store: Store
     private let overlay = OverlayController()
@@ -96,6 +98,7 @@ final class PomodoroEngine: ObservableObject {
     private func handleSleep() {
         screensAsleep = true
         endEyeRest(sound: false)
+        armIdleTimer()
         guard phase == .focus, isRunning, !settings.offScreen else { return }
         pause()
         awaitingStart = true
@@ -162,6 +165,14 @@ final class PomodoroEngine: ObservableObject {
     }
 
     func toggle() { isRunning ? pause() : start() }
+
+    /// Phase tabs: switch to a phase without starting it. Focus done so far is kept.
+    func switchTo(_ p: Phase) {
+        guard p != .idle, p != phase else { return }
+        if phase == .focus { logFocus() }
+        endEyeRest(sound: false)
+        prepare(p)
+    }
 
     func reset() {
         if phase == .focus { logFocus() }
@@ -242,6 +253,7 @@ final class PomodoroEngine: ObservableObject {
         endEyeRest(sound: false)
         // Ran out while the Mac was asleep: only chime for what's happening now.
         let stale = Date().timeIntervalSince(endedAt) > 5
+        if natural && !stale { finishCount += 1 }
         switch phase {
         case .focus:
             // Only a real pomodoro (finished, or at least half done) counts toward the long break.
@@ -274,16 +286,28 @@ final class PomodoroEngine: ObservableObject {
         CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
+    /// Away from the Mac this long with the timer not started counts as stepping away.
+    private let awayThreshold: Double = 120
+
+    /// Timer not started (fresh launch or after Reset) and the user stepped away:
+    /// get focus ready so coming back starts it or brings up the "ready" screen.
+    private func armIdleTimer() {
+        guard phase == .idle, settings.onReturn != .off, store.selectedProjectId != nil else { return }
+        prepare(.focus)
+        awaitingStart = true
+        lastNudge = nil
+    }
+
     /// While focus is waiting to be started and the user is active with the screen
     /// on, start it or show the "ready" screen again (at most every 3 min).
     private func checkReturn(_ now: Date) {
-        guard awaitingStart, phase == .focus, !isRunning, !screensAsleep, settings.onReturn != .off,
+        guard !screensAsleep, settings.onReturn != .off,
               now.timeIntervalSince(lastActivityCheck) >= 1 else { return }
         lastActivityCheck = now
-        guard userIdleSeconds < 3 else { return }
-        // After a break, always ask before starting focus; "Start focus" only resumes paused focus.
-        let action: ReturnAction = isFresh && settings.onReturn == .start ? .remind : settings.onReturn
-        switch action {
+        let idle = userIdleSeconds
+        if phase == .idle && idle >= awayThreshold { armIdleTimer(); return }
+        guard awaitingStart, phase == .focus, !isRunning, idle < 3 else { return }
+        switch settings.onReturn {
         case .start:
             play("Glass")
             start()

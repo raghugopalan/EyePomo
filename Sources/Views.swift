@@ -209,7 +209,7 @@ struct TimerView: View {
                 .animation(.easeInOut(duration: 0.8), value: engine.phase)
 
             VStack(spacing: 20) {
-                PhasePills(current: engine.phase, accent: accent)
+                PhasePills(current: engine.phase, accent: accent, locked: engine.isRunning) { engine.switchTo($0) }
                 header
                 TextField("What are you working on?", text: $engine.currentTask)
                     .textFieldStyle(.plain)
@@ -227,6 +227,8 @@ struct TimerView: View {
                 }
             }
             .padding(.horizontal, 32).padding(.vertical, 20)
+            // Stage change: colours fade and the ring winds back instead of jumping.
+            .animation(.easeInOut(duration: 0.6), value: engine.phase)
         }
     }
 
@@ -262,6 +264,8 @@ struct TimerView: View {
     private var ring: some View {
         let p = max(0.002, engine.progress)
         return ZStack {
+            if engine.isRunning { TimerOrbit(color: accent) }
+            Pulse(color: accent, lineWidth: 18, grow: 0.06, duration: 1.2, trigger: engine.finishCount)
             Circle().stroke(accent.opacity(0.12), lineWidth: 18)
             Circle()
                 .trim(from: 0, to: p)
@@ -271,6 +275,16 @@ struct TimerView: View {
                 .rotationEffect(.degrees(-90))
                 .shadow(color: accent.opacity(0.45), radius: 10)
                 .animation(.linear(duration: 0.25), value: engine.progress)
+            // Bright tip at the leading end of the progress arc.
+            Circle()
+                .fill(.white)
+                .frame(width: 8, height: 8)
+                .shadow(color: accent, radius: 4)
+                .offset(y: -145)
+                .rotationEffect(.degrees(360 * p))
+                .opacity(engine.isRunning ? 0.9 : 0)
+                .animation(.linear(duration: 0.25), value: engine.progress)
+                .animation(.easeInOut(duration: 0.3), value: engine.isRunning)
             VStack(spacing: 4) {
                 Text(engine.phase == .idle ? "Focus" : engine.phase.title)
                     .font(.subheadline.weight(.semibold)).tracking(2).textCase(.uppercase)
@@ -278,6 +292,8 @@ struct TimerView: View {
                 Text(fmtClock(engine.displayRemaining))
                     .font(.system(size: 76, weight: .light, design: .rounded))
                     .monospacedDigit()
+                    .contentTransition(.numericText(countsDown: true))
+                    .animation(.snappy(duration: 0.35), value: Int(engine.displayRemaining.rounded(.up)))
                 Group {
                     if let end = engine.endsAt {
                         Text("Ends at \(end.formatted(date: .omitted, time: .shortened))")
@@ -291,6 +307,7 @@ struct TimerView: View {
             }
         }
         .frame(width: 290, height: 290)
+        .modifier(Breathing(active: engine.isRunning && engine.phase.isBreak))
     }
 
     private var cycleDots: some View {
@@ -317,6 +334,7 @@ struct TimerView: View {
                     .foregroundStyle(.white)
                     .frame(width: 80, height: 80)
                     .background(Circle().fill(accent.gradient))
+                    .background(Pulse(color: accent, lineWidth: 2, grow: 0.45, duration: 0.6, trigger: engine.isRunning))
                     .shadow(color: accent.opacity(0.5), radius: 12, y: 4)
             }
             .buttonStyle(PressStyle())
@@ -365,18 +383,83 @@ struct TimerView: View {
     }
 }
 
+/// One soft ring that flashes and fades outward when `trigger` changes; invisible otherwise.
+struct Pulse<T: Equatable>: View {
+    let color: Color
+    let lineWidth: CGFloat
+    let grow: CGFloat
+    let duration: Double
+    let trigger: T
+    var body: some View {
+        Circle()
+            .stroke(color, lineWidth: lineWidth)
+            .phaseAnimator([0, 1, 2], trigger: trigger) { ring, step in
+                ring.opacity(step == 1 ? 0.7 : 0).scaleEffect(step == 2 ? 1 + grow : 1)
+            } animation: { step in
+                switch step {
+                case 1: return .linear(duration: 0.05)
+                case 2: return .easeOut(duration: duration)
+                default: return .linear(duration: 0)
+                }
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+/// During a running break the ring slowly grows and shrinks: 4 s in, 4 s out.
+struct Breathing: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        if active {
+            content.phaseAnimator([false, true]) { v, inhale in
+                v.scaleEffect(inhale ? 1.04 : 0.98)
+            } animation: { _ in .easeInOut(duration: 4) }
+        } else {
+            content
+        }
+    }
+}
+
+/// Thin line circling just outside the timer ring while it runs: one turn every 8 s.
+/// No blur or shadow, so it stays cheap to draw.
+struct TimerOrbit: View {
+    let color: Color
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.12)
+            .stroke(AngularGradient(colors: [color.opacity(0), color.opacity(0.7)], center: .center,
+                                    startAngle: .degrees(0), endAngle: .degrees(360 * 0.12)),
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+            .frame(width: 326, height: 326)
+            .phaseAnimator([false, true]) { line, turned in
+                line.rotationEffect(.degrees(turned ? 360 : 0))
+            } animation: { turned in
+                turned ? .linear(duration: 8) : .linear(duration: 0)
+            }
+            .allowsHitTesting(false)
+    }
+}
+
 struct PhasePills: View {
     let current: Phase
     let accent: Color
+    /// While the timer runs the tabs only show the stage; pause to switch.
+    let locked: Bool
+    let select: (Phase) -> Void
     var body: some View {
         HStack(spacing: 4) {
             ForEach([Phase.focus, .shortBreak, .longBreak], id: \.self) { p in
                 let on = current == p || (current == .idle && p == .focus)
-                Text(p.title)
-                    .font(.callout.weight(.medium))
-                    .padding(.horizontal, 12).padding(.vertical, 5)
-                    .background(Capsule().fill(on ? accent.opacity(0.18) : Color.clear))
-                    .foregroundStyle(on ? accent : .secondary)
+                Button { if !locked { select(p) } } label: {
+                    Text(p.title)
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(Capsule().fill(on ? accent.opacity(0.18) : Color.clear))
+                        .foregroundStyle(on ? accent : .secondary)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(on ? "Current stage" : locked ? "Pause the timer to switch stage" : "Switch to \(p.title.lowercased()) (doesn't start it)")
             }
         }
         .padding(4)
@@ -482,7 +565,7 @@ struct SettingsView: View {
                 Picker("When I'm back at the Mac and focus isn't running", selection: $store.settings.onReturn) {
                     ForEach(ReturnAction.allCases) { Text($0.label).tag($0) }
                 }
-                Text("After a break, or after sleep paused focus. A finished break always asks first: the Ready screen comes back every 3 min while you're using the Mac. “Start focus” only resumes focus that sleep paused.")
+                Text("After a break, after sleep paused focus, or when the timer isn't started and you come back after 2+ min away. “Remind me” shows the Ready screen again every 3 min while you're using the Mac.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Off-screen mode: keep focus running when the screen is off", isOn: $store.settings.offScreen)
                 Toggle("Play sounds", isOn: $store.settings.playSounds)
