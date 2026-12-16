@@ -150,9 +150,9 @@ final class Store: ObservableObject {
         if selectedProjectId == id { selectedProjectId = projects.first?.id }
     }
 
-    func logSession(projectId: UUID, seconds: Double, task: String?) {
+    func logSession(projectId: UUID, seconds: Double, task: String?, at date: Date = Date()) {
         let t = task?.trimmingCharacters(in: .whitespacesAndNewlines)
-        sessions.append(FocusSession(projectId: projectId, date: Date(), seconds: seconds, task: (t?.isEmpty ?? true) ? nil : t))
+        sessions.append(FocusSession(projectId: projectId, date: date, seconds: seconds, task: (t?.isEmpty ?? true) ? nil : t))
     }
 
     func logEyeRest() { eyeRests.append(Date()) }

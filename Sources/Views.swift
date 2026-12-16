@@ -716,12 +716,85 @@ struct RestOverlayView: View {
     }
 }
 
+// MARK: - "Which project?" popup before a new focus session
+
+struct ProjectPromptView: View {
+    @ObservedObject var engine: PomodoroEngine
+    @ObservedObject var store: Store
+    let started: Bool
+
+    private var current: Project? { store.project(store.selectedProjectId) }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 4) {
+                Text(started ? "Focus started" : "Which project is this for?")
+                    .font(.title2.weight(.semibold))
+                Text(started ? "Logging to \(current?.name ?? "no project"). Wrong one? Pick the right project."
+                             : "\(engine.settings.focusMinutes) min focus. Press its number or click it.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(Array(store.projects.enumerated()), id: \.element.id) { i, p in
+                        row(p, number: i + 1)
+                    }
+                }
+            }
+            .frame(maxHeight: 340)
+            .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button(started ? "Close" : "Cancel") { engine.cancelProjectPrompt() }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if let c = current {
+                    Button(started ? "Keep \(c.name)" : "Start \(c.name)") { engine.confirmProject(c.id) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            .controlSize(.large)
+        }
+        .padding(.horizontal, 22).padding(.top, 26).padding(.bottom, 18)
+        .frame(width: 380)
+    }
+
+    private func row(_ p: Project, number: Int) -> some View {
+        let on = p.id == store.selectedProjectId
+        let button = Button { engine.confirmProject(p.id) } label: {
+            HStack(spacing: 10) {
+                Circle().fill(p.color).frame(width: 11, height: 11)
+                Text(p.name).font(.body.weight(on ? .semibold : .regular))
+                Spacer()
+                if on { Image(systemName: "checkmark").foregroundStyle(p.color) }
+                if number <= 9 { Text("\(number)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary) }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 8).fill(on ? p.color.opacity(0.18) : Color.primary.opacity(0.05)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        return Group {
+            if number <= 9 {
+                button.keyboardShortcut(KeyEquivalent(Character("\(number)")), modifiers: [])
+            } else {
+                button
+            }
+        }
+    }
+}
+
 // MARK: - "Ready to work?" screen shown when a break ends
 
 struct ReadyOverlayView: View {
     @ObservedObject var engine: PomodoroEngine
 
-    private var projectName: String? { engine.store.project(engine.activeProjectId)?.name }
+    @ObservedObject var store: Store
+    /// A fresh focus counts toward the selected project; a paused one keeps its own.
+    private var projectName: String? {
+        store.project(engine.isFresh ? store.selectedProjectId : engine.activeProjectId)?.name
+    }
 
     var body: some View {
         ZStack {
@@ -738,7 +811,24 @@ struct ReadyOverlayView: View {
                     .font(.system(size: 44, weight: .semibold, design: .rounded))
                     .multilineTextAlignment(.center)
                 VStack(spacing: 6) {
-                    if let name = projectName {
+                    if engine.isFresh && store.projects.count > 1 {
+                        Menu {
+                            ForEach(store.projects) { p in
+                                Button { store.selectedProjectId = p.id } label: {
+                                    if p.id == store.selectedProjectId { Label(p.name, systemImage: "checkmark") } else { Text(p.name) }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(projectName ?? "Choose a project").font(.title3.weight(.medium))
+                                Image(systemName: "chevron.down").font(.caption.weight(.bold)).opacity(0.7)
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 6)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                        .help("The project this focus session counts toward")
+                    } else if let name = projectName {
                         Text(name).font(.title3.weight(.medium))
                     }
                     if !engine.currentTask.isEmpty {

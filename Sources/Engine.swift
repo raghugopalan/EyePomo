@@ -53,11 +53,14 @@ final class PomodoroEngine: ObservableObject {
 
     let store: Store
     private let overlay = OverlayController()
+    private let prompt = PromptPanelController()
     private var endDate: Date?
     private var eyeEnd: Date?
     private var nextEyeAt: TimeInterval?
     private var timer: Timer?
     private var screensAsleep = false
+    /// When the screen went off or the Mac went to sleep (start of time away).
+    private var sleptAt: Date?
     private var lastNudge: Date?
     private var lastActivityCheck = Date.distantPast
     private var bag = Set<AnyCancellable>()
@@ -86,7 +89,7 @@ final class PomodoroEngine: ObservableObject {
         Publishers.Merge(ws.publisher(for: NSWorkspace.didWakeNotification),
                          ws.publisher(for: NSWorkspace.screensDidWakeNotification))
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.screensAsleep = false }
+            .sink { [weak self] _ in self?.handleWake() }
             .store(in: &bag)
     }
 
@@ -96,6 +99,7 @@ final class PomodoroEngine: ObservableObject {
     /// - Breaks keep running: time away is break time.
     /// - Focus pauses (time away isn't focus time), unless off-screen mode is on.
     private func handleSleep() {
+        if !screensAsleep { sleptAt = Date() }
         screensAsleep = true
         endEyeRest(sound: false)
         armIdleTimer()
@@ -103,6 +107,22 @@ final class PomodoroEngine: ObservableObject {
         pause()
         awaitingStart = true
         lastNudge = nil
+    }
+
+    private func handleWake() {
+        checkNewDay(Date())
+        screensAsleep = false
+    }
+
+    /// Away for 1+ hour into a new day: the timer starts fresh (no leftover
+    /// time, cycle count back to zero). Focus done before leaving is still logged.
+    private func checkNewDay(_ now: Date) {
+        guard screensAsleep, let s = sleptAt, now.timeIntervalSince(s) >= 3600,
+              !Calendar.current.isDate(s, inSameDayAs: now),
+              phase != .idle || cycleCount > 0 else { return }
+        if phase == .focus { logFocus(at: s) }
+        phase = .idle   // so reset() doesn't log the focus again
+        reset()
     }
 
     var settings: AppSettings { store.settings }
@@ -126,6 +146,7 @@ final class PomodoroEngine: ObservableObject {
 
     private func prepare(_ p: Phase) {
         overlay.hide()
+        prompt.hide()
         phase = p
         total = duration(p)
         remaining = total
@@ -164,7 +185,29 @@ final class PomodoroEngine: ObservableObject {
         if phase.isBreak { overlay.hide() }
     }
 
-    func toggle() { isRunning ? pause() : start() }
+    func toggle() { isRunning ? pause() : requestStart() }
+
+    /// Start or resume. A new focus session first asks which project it's for,
+    /// so time isn't logged to whatever project happened to be selected.
+    func requestStart() {
+        guard !isRunning else { return }
+        if phase == .idle || (phase == .focus && isFresh) { askProject(started: false) } else { start() }
+    }
+
+    /// `started`: focus already started on its own; the popup only lets you fix the project.
+    private func askProject(started: Bool) {
+        guard !store.projects.isEmpty else { if !started { start() }; return }
+        prompt.show { ProjectPromptView(engine: self, store: self.store, started: started) }
+    }
+
+    /// Project popup: use this project (switching mid-focus moves the session to it).
+    func confirmProject(_ id: UUID) {
+        prompt.hide()
+        store.selectedProjectId = id
+        if !isRunning { start() }
+    }
+
+    func cancelProjectPrompt() { prompt.hide() }
 
     /// Phase tabs: switch to a phase without starting it. Focus done so far is kept.
     func switchTo(_ p: Phase) {
@@ -178,6 +221,7 @@ final class PomodoroEngine: ObservableObject {
         if phase == .focus { logFocus() }
         endEyeRest(sound: false)
         overlay.hide()
+        prompt.hide()
         phase = .idle
         isRunning = false
         endDate = nil
@@ -218,13 +262,15 @@ final class PomodoroEngine: ObservableObject {
     }
 
     private func showReady() {
-        overlay.show { ReadyOverlayView(engine: self) }
+        overlay.show { ReadyOverlayView(engine: self, store: store) }
     }
 
     // MARK: Tick
 
     private func tick() {
         let now = Date()
+        // Before anything that ran out overnight gets finished and logged as today.
+        checkNewDay(now)
         if eyeRestActive, let e = eyeEnd {
             eyeRestRemaining = max(0, Int(e.timeIntervalSince(now).rounded(.up)))
             if now >= e { endEyeRest(sound: true) }
@@ -270,7 +316,11 @@ final class PomodoroEngine: ObservableObject {
             if phase == .longBreak { cycleCount = 0 }
             prepare(.focus)
             // Only off-screen mode counts time away as focus.
-            if settings.autoStartFocus { start(from: settings.offScreen ? endedAt : nil); return }
+            if settings.autoStartFocus {
+                start(from: settings.offScreen ? endedAt : nil)
+                askProject(started: true)
+                return
+            }
             awaitingStart = true
             lastNudge = Date()
             if natural { showReady() } else { NSApp.activate(ignoringOtherApps: true) }
@@ -311,6 +361,7 @@ final class PomodoroEngine: ObservableObject {
         case .start:
             play("Glass")
             start()
+            askProject(started: true)
         case .remind:
             if overlay.isShowing { return }
             if let l = lastNudge, now.timeIntervalSince(l) < 180 { return }
@@ -322,10 +373,10 @@ final class PomodoroEngine: ObservableObject {
         }
     }
 
-    private func logFocus() {
+    private func logFocus(at date: Date = Date()) {
         let elapsed = focusElapsed
         if elapsed >= 60, let pid = activeProjectId, store.project(pid) != nil {
-            store.logSession(projectId: pid, seconds: elapsed, task: currentTask)
+            store.logSession(projectId: pid, seconds: elapsed, task: currentTask, at: date)
         }
     }
 
@@ -357,6 +408,38 @@ final class PomodoroEngine: ObservableObject {
     private func play(_ name: String) {
         guard settings.playSounds else { return }
         NSSound(named: NSSound.Name(name))?.play()
+    }
+}
+
+// MARK: - Project popup window
+
+@MainActor
+final class PromptPanelController {
+    private var panel: NSPanel?
+
+    func show<V: View>(_ make: () -> V) {
+        hide()
+        let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 300),
+                        styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        p.isReleasedWhenClosed = false
+        p.titleVisibility = .hidden
+        p.titlebarAppearsTransparent = true
+        p.isMovableByWindowBackground = true
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        for b in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { p.standardWindowButton(b)?.isHidden = true }
+        let host = NSHostingView(rootView: make())
+        p.contentView = host
+        p.setContentSize(host.fittingSize)
+        p.center()
+        NSApp.activate(ignoringOtherApps: true)
+        p.makeKeyAndOrderFront(nil)
+        panel = p
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+        panel = nil
     }
 }
 
