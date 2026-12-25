@@ -110,8 +110,29 @@ final class PomodoroEngine: ObservableObject {
     }
 
     private func handleWake() {
-        checkNewDay(Date())
+        let now = Date()
+        checkNewDay(now)
+        checkBreakTakenAway(now)
         screensAsleep = false
+    }
+
+    /// Left with focus almost done and stayed away at least as long as the break
+    /// that was due: that was the break. Count the focus and get a new one ready,
+    /// instead of running the last seconds and sending you on another break.
+    private func checkBreakTakenAway(_ now: Date) {
+        guard screensAsleep, let s = sleptAt, awaitingStart, phase == .focus, !isRunning, !isFresh,
+              remaining <= duration(.shortBreak), focusElapsed >= total * 0.5 else { return }
+        let due = breakAfter(cycle: cycleCount + 1)
+        guard now.timeIntervalSince(s) >= duration(due) else { return }
+        logFocus(at: s)
+        cycleCount = due == .longBreak ? 0 : cycleCount + 1
+        prepare(.focus)
+        awaitingStart = true
+        lastNudge = nil
+    }
+
+    private func breakAfter(cycle: Int) -> Phase {
+        cycle % max(1, settings.longBreakEvery) == 0 ? .longBreak : .shortBreak
     }
 
     /// Away for 1+ hour into a new day: the timer starts fresh (no leftover
@@ -307,7 +328,7 @@ final class PomodoroEngine: ObservableObject {
             logFocus()
             if counted { cycleCount += 1 }
             if natural && !stale { play("Glass") }
-            let next: Phase = counted && cycleCount % max(1, settings.longBreakEvery) == 0 ? .longBreak : .shortBreak
+            let next: Phase = counted ? breakAfter(cycle: cycleCount) : .shortBreak
             prepare(next)
             // Time away after focus ended is break time.
             if settings.autoStartBreak { start(from: endedAt) }
