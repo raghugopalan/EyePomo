@@ -119,20 +119,26 @@ final class PomodoroEngine: ObservableObject {
         screensAsleep = false
     }
 
-    /// Left with focus almost done and stayed away at least as long as the break
-    /// that was due: that was the break. Count the focus and get a new one ready,
-    /// instead of running the last seconds and sending you on another break.
+    /// Away at least as long as a short break: that was the break, however much
+    /// focus was left. Log the focus done and get a full new one ready, instead of
+    /// running the leftover minutes and sending you on another break.
+    /// Away as long as a long break also starts a new cycle.
     private func checkBreakTakenAway(_ now: Date) {
-        guard screensAsleep, let s = sleptAt, awaitingStart, phase == .focus, !isRunning, !isFresh,
-              remaining <= duration(.shortBreak), focusElapsed >= total * 0.5 else { return }
-        let due = breakAfter(cycle: cycleCount + 1)
-        guard now.timeIntervalSince(s) >= duration(due) else { return }
-        logFocus(at: s)
-        cycleCount = due == .longBreak ? 0 : cycleCount + 1
-        prepare(.focus)
-        continuing = true
-        awaitingStart = true
-        lastNudge = nil
+        // Off-screen mode: time away is focus, not rest.
+        guard screensAsleep, let s = sleptAt, !settings.offScreen else { return }
+        let away = now.timeIntervalSince(s)
+        if away >= duration(.shortBreak), phase == .focus, !isRunning, !isFresh {
+            let waiting = awaitingStart   // false if you paused it yourself
+            let counted = focusElapsed >= total * 0.5
+            logFocus(at: s)
+            // A long break that was due but not fully taken comes after the next focus.
+            if counted { cycleCount = min(cycleCount + 1, max(1, settings.longBreakEvery) - 1) }
+            prepare(.focus)
+            continuing = true
+            awaitingStart = waiting
+            lastNudge = nil
+        }
+        if away >= duration(.longBreak) { cycleCount = 0 }
     }
 
     private func breakAfter(cycle: Int) -> Phase {
