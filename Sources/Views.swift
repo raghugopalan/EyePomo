@@ -565,7 +565,7 @@ struct SettingsView: View {
                 Picker("When I'm back at the Mac and focus isn't running", selection: $store.settings.onReturn) {
                     ForEach(ReturnAction.allCases) { Text($0.label).tag($0) }
                 }
-                Text("After a break, after sleep paused focus, or when the timer isn't started and you come back after 2+ min away. “Remind me” shows the Ready screen again every 3 min while you're using the Mac.")
+                Text("After a break, after sleep paused focus, or when the timer isn't started and you come back after 2+ min away. “Remind me” shows the Ready screen again every 3 min while you're using the Mac. After a break, focus continues with the same project.")
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle("Off-screen mode: keep focus running when the screen is off", isOn: $store.settings.offScreen)
                 Toggle("Play sounds", isOn: $store.settings.playSounds)
@@ -716,7 +716,7 @@ struct RestOverlayView: View {
     }
 }
 
-// MARK: - "Which project?" popup before a new focus session
+// MARK: - "Which project?" popup when starting from scratch
 
 struct ProjectPromptView: View {
     @ObservedObject var engine: PomodoroEngine
@@ -802,12 +802,12 @@ struct ReadyOverlayView: View {
             LinearGradient(colors: [Color(hex: "#3A2A0B").opacity(0.80), Color(hex: "#0A1A2F").opacity(0.92)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             VStack(spacing: 28) {
-                Text(engine.isFresh ? "Break's over" : "Welcome back")
+                Text(engine.continuing ? "Break's over" : "Welcome back")
                     .font(.headline).tracking(4).textCase(.uppercase).opacity(0.7)
                 Image(systemName: "sunrise.fill")
                     .font(.system(size: 64, weight: .light))
                     .symbolRenderingMode(.hierarchical)
-                Text("Ready to get back to work?")
+                Text(engine.continuing || !engine.isFresh ? "Ready to get back to work?" : "Ready to focus?")
                     .font(.system(size: 44, weight: .semibold, design: .rounded))
                     .multilineTextAlignment(.center)
                 VStack(spacing: 6) {

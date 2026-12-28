@@ -48,6 +48,9 @@ final class PomodoroEngine: ObservableObject {
     /// Focus is ready but not started (a break just ended, or sleep paused it).
     /// While true, coming back to the Mac starts focus or brings up a reminder.
     @Published private(set) var awaitingStart = false
+    /// This focus follows a break, so it carries on with the same project.
+    /// False for a start from scratch (launch, Reset, new day), which asks for the project.
+    @Published private(set) var continuing = false
     /// Counts phases that ran out on their own (drives the "done" glow).
     @Published private(set) var finishCount = 0
 
@@ -127,6 +130,7 @@ final class PomodoroEngine: ObservableObject {
         logFocus(at: s)
         cycleCount = due == .longBreak ? 0 : cycleCount + 1
         prepare(.focus)
+        continuing = true
         awaitingStart = true
         lastNudge = nil
     }
@@ -175,6 +179,7 @@ final class PomodoroEngine: ObservableObject {
         endDate = nil
         nextEyeIn = nil
         awaitingStart = false
+        continuing = false
         if p == .focus {
             activeProjectId = store.selectedProjectId
             nextEyeAt = Double(settings.eyeIntervalMinutes * 60)
@@ -208,11 +213,14 @@ final class PomodoroEngine: ObservableObject {
 
     func toggle() { isRunning ? pause() : requestStart() }
 
-    /// Start or resume. A new focus session first asks which project it's for,
-    /// so time isn't logged to whatever project happened to be selected.
+    /// A focus from scratch: the only time the project popup is shown.
+    private var needsProject: Bool { phase == .idle || (phase == .focus && isFresh && !continuing) }
+
+    /// Start or resume. Starting from scratch first asks which project it's for;
+    /// after a break or a pause it carries on with the same project.
     func requestStart() {
         guard !isRunning else { return }
-        if phase == .idle || (phase == .focus && isFresh) { askProject(started: false) } else { start() }
+        if needsProject { askProject(started: false) } else { start() }
     }
 
     /// `started`: focus already started on its own; the popup only lets you fix the project.
@@ -250,6 +258,7 @@ final class PomodoroEngine: ObservableObject {
         total = 0
         cycleCount = 0
         awaitingStart = false
+        continuing = false
         activeProjectId = nil
         nextEyeAt = nil
         nextEyeIn = nil
@@ -336,14 +345,16 @@ final class PomodoroEngine: ObservableObject {
             if natural && !stale { play("Hero") }
             if phase == .longBreak { cycleCount = 0 }
             prepare(.focus)
+            continuing = true
             // Only off-screen mode counts time away as focus.
             if settings.autoStartFocus {
                 start(from: settings.offScreen ? endedAt : nil)
-                askProject(started: true)
                 return
             }
             awaitingStart = true
             lastNudge = Date()
+            // "Start focus" on return starts it at the first touch; no screen in between.
+            if settings.onReturn == .start { return }
             if natural { showReady() } else { NSApp.activate(ignoringOtherApps: true) }
         case .idle:
             break
@@ -377,12 +388,14 @@ final class PomodoroEngine: ObservableObject {
         lastActivityCheck = now
         let idle = userIdleSeconds
         if phase == .idle && idle >= awayThreshold { armIdleTimer(); return }
-        guard awaitingStart, phase == .focus, !isRunning, idle < 3 else { return }
+        guard awaitingStart, phase == .focus, !isRunning, idle < 3, !prompt.isShowing else { return }
         switch settings.onReturn {
         case .start:
-            play("Glass")
+            let ask = needsProject
+            // The end-of-break chime may have just played; don't chime twice.
+            if lastNudge.map({ now.timeIntervalSince($0) > 5 }) ?? true { play("Glass") }
             start()
-            askProject(started: true)
+            if ask { askProject(started: true) }
         case .remind:
             if overlay.isShowing { return }
             if let l = lastNudge, now.timeIntervalSince(l) < 180 { return }
@@ -437,6 +450,7 @@ final class PomodoroEngine: ObservableObject {
 @MainActor
 final class PromptPanelController {
     private var panel: NSPanel?
+    var isShowing: Bool { panel != nil }
 
     func show<V: View>(_ make: () -> V) {
         hide()
