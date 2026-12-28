@@ -264,7 +264,6 @@ struct TimerView: View {
     private var ring: some View {
         let p = max(0.002, engine.progress)
         return ZStack {
-            if engine.isRunning { TimerOrbit(color: accent) }
             Pulse(color: accent, lineWidth: 18, grow: 0.06, duration: 1.2, trigger: engine.finishCount)
             Circle().stroke(accent.opacity(0.12), lineWidth: 18)
             Circle()
@@ -274,7 +273,6 @@ struct TimerView: View {
                         style: StrokeStyle(lineWidth: 18, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .shadow(color: accent.opacity(0.45), radius: 10)
-                .animation(.linear(duration: 0.25), value: engine.progress)
             // Bright tip at the leading end of the progress arc.
             Circle()
                 .fill(.white)
@@ -283,7 +281,6 @@ struct TimerView: View {
                 .offset(y: -145)
                 .rotationEffect(.degrees(360 * p))
                 .opacity(engine.isRunning ? 0.9 : 0)
-                .animation(.linear(duration: 0.25), value: engine.progress)
                 .animation(.easeInOut(duration: 0.3), value: engine.isRunning)
             VStack(spacing: 4) {
                 Text(engine.phase == .idle ? "Focus" : engine.phase.title)
@@ -292,8 +289,6 @@ struct TimerView: View {
                 Text(fmtClock(engine.displayRemaining))
                     .font(.system(size: 76, weight: .light, design: .rounded))
                     .monospacedDigit()
-                    .contentTransition(.numericText(countsDown: true))
-                    .animation(.snappy(duration: 0.35), value: Int(engine.displayRemaining.rounded(.up)))
                 Group {
                     if let end = engine.endsAt {
                         Text("Ends at \(end.formatted(date: .omitted, time: .shortened))")
@@ -307,7 +302,13 @@ struct TimerView: View {
             }
         }
         .frame(width: 290, height: 290)
-        .modifier(Breathing(active: engine.isRunning && engine.phase.isBreak))
+        .background {
+            if engine.isRunning {
+                RingMotion(kind: engine.phase.isBreak ? .breathe : .orbit, color: accent)
+                    .id(engine.phase.isBreak)
+                    .frame(width: 330, height: 330)
+            }
+        }
     }
 
     private var cycleDots: some View {
@@ -406,37 +407,117 @@ struct Pulse<T: Equatable>: View {
     }
 }
 
-/// During a running break the ring slowly grows and shrinks: 4 s in, 4 s out.
-struct Breathing: ViewModifier {
-    let active: Bool
-    func body(content: Content) -> some View {
-        if active {
-            content.phaseAnimator([false, true]) { v, inhale in
-                v.scaleEffect(inhale ? 1.04 : 0.98)
-            } animation: { _ in .easeInOut(duration: 4) }
-        } else {
-            content
-        }
+/// Endless ring animations, run by Core Animation at 30 fps. The system's render
+/// server moves the layers, so the app itself does no work per frame.
+struct RingMotion: NSViewRepresentable {
+    enum Kind {
+        /// Thin line circling the ring while it runs: one turn every 8 s.
+        case orbit
+        /// Soft ring that grows and shrinks during a break: 4 s in, 4 s out.
+        case breathe
+        /// Filled glow on the break screen: 4 s in, 4 s out, in step with "Breathe in / out".
+        case glow
     }
+    let kind: Kind
+    let color: Color
+
+    func makeNSView(context: Context) -> RingMotionView { RingMotionView(kind: kind) }
+    func updateNSView(_ v: RingMotionView, context: Context) { v.color = NSColor(color) }
 }
 
-/// Thin line circling just outside the timer ring while it runs: one turn every 8 s.
-/// No blur or shadow, so it stays cheap to draw.
-struct TimerOrbit: View {
-    let color: Color
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.12)
-            .stroke(AngularGradient(colors: [color.opacity(0), color.opacity(0.7)], center: .center,
-                                    startAngle: .degrees(0), endAngle: .degrees(360 * 0.12)),
-                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-            .frame(width: 326, height: 326)
-            .phaseAnimator([false, true]) { line, turned in
-                line.rotationEffect(.degrees(turned ? 360 : 0))
-            } animation: { turned in
-                turned ? .linear(duration: 8) : .linear(duration: 0)
-            }
-            .allowsHitTesting(false)
+final class RingMotionView: NSView {
+    private let kind: RingMotion.Kind
+    private let ring = CALayer()
+    private var parts: [CAShapeLayer] = []
+    private let fill = CAGradientLayer()
+    var color: NSColor = .clear { didSet { if color != oldValue { paint() } } }
+
+    init(kind: RingMotion.Kind) {
+        self.kind = kind
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.addSublayer(ring)
+        if kind == .glow {
+            fill.type = .radial
+            fill.startPoint = CGPoint(x: 0.5, y: 0.5)
+            fill.endPoint = CGPoint(x: 1, y: 1)
+            ring.addSublayer(fill)
+            return
+        }
+        // The orbit's tail fades out over a row of short arcs.
+        parts = (0..<(kind == .orbit ? 16 : 1)).map { _ in CAShapeLayer() }
+        for p in parts {
+            p.fillColor = nil
+            p.lineWidth = kind == .orbit ? 1.5 : 3
+            ring.addSublayer(p)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard window != nil, bounds.width > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ring.bounds = CGRect(origin: .zero, size: bounds.size)
+        ring.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        fill.frame = ring.bounds
+        fill.cornerRadius = bounds.width / 2
+        fill.masksToBounds = true
+        let c = CGPoint(x: bounds.midX, y: bounds.midY)
+        let r = min(bounds.width, bounds.height) / 2 - 2
+        // Clockwise on screen, whichever way up the layer is.
+        let dir: CGFloat = (layer?.contentsAreFlipped() ?? false) ? 1 : -1
+        let step = 2 * CGFloat.pi * (kind == .orbit ? 0.12 : 1) / CGFloat(max(1, parts.count))
+        for (i, p) in parts.enumerated() {
+            p.frame = ring.bounds
+            let path = CGMutablePath()
+            path.addArc(center: c, radius: r, startAngle: dir * step * CGFloat(i),
+                        endAngle: dir * step * CGFloat(i + 1), clockwise: dir < 0)
+            p.path = path
+        }
+        CATransaction.commit()
+        ring.removeAllAnimations()
+        ring.add(motion(dir), forKey: "motion")
+    }
+
+    private func motion(_ dir: CGFloat) -> CAAnimation {
+        let a: CABasicAnimation
+        switch kind {
+        case .orbit:
+            a = CABasicAnimation(keyPath: "transform.rotation.z")
+            a.fromValue = 0
+            a.toValue = dir * 2 * CGFloat.pi
+            a.duration = 8
+        case .breathe, .glow:
+            a = CABasicAnimation(keyPath: "transform.scale")
+            a.fromValue = kind == .glow ? 0.62 : 0.95
+            a.toValue = 1
+            a.duration = 4
+            a.autoreverses = true
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            // Same clock as the text: each 8 s cycle starts with 4 s in.
+            a.timeOffset = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 8)
+        }
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        return a
+    }
+
+    private func paint() {
+        fill.colors = [color.withAlphaComponent(0.22).cgColor, color.withAlphaComponent(0.02).cgColor]
+        for (i, p) in parts.enumerated() {
+            let alpha = kind == .orbit ? 0.7 * CGFloat(i + 1) / CGFloat(parts.count) : 0.45
+            p.strokeColor = color.withAlphaComponent(alpha).cgColor
+        }
     }
 }
 
@@ -652,26 +733,22 @@ struct RestOverlayView: View {
                 Text(kind == .eyeRest ? "20-20-20 Eye Rest" : engine.phase.title)
                     .font(.headline).tracking(4).textCase(.uppercase).opacity(0.7)
 
-                TimelineView(.animation) { ctx in
-                    let t = ctx.date.timeIntervalSinceReferenceDate
-                    let breath = (sin(t * 2 * .pi / 8 - .pi / 2) + 1) / 2   // 8 s cycle: 4 in, 4 out
-                    let inhaling = cos(t * 2 * .pi / 8 - .pi / 2) >= 0
-                    ZStack {
-                        Circle()
-                            .fill(RadialGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.02)],
-                                                 center: .center, startRadius: 10, endRadius: 150))
-                            .scaleEffect(0.62 + 0.38 * breath)
-                        Circle().stroke(Color.white.opacity(0.12), lineWidth: 4)
-                        Circle()
-                            .trim(from: 0, to: fraction)
-                            .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .rotationEffect(.degrees(-90))
-                            .animation(.linear(duration: 0.3), value: fraction)
-                        VStack(spacing: 6) {
-                            Text(kind == .eyeRest ? "\(engine.eyeRestRemaining)" : fmtClock(engine.remaining))
-                                .font(.system(size: 72, weight: .ultraLight, design: .rounded))
-                                .monospacedDigit()
-                            Text(inhaling ? "Breathe in" : "Breathe out")
+                ZStack {
+                    RingMotion(kind: .glow, color: .white)
+                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 4)
+                    Circle()
+                        .trim(from: 0, to: fraction)
+                        .stroke(Color.white.opacity(0.9), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        // Steps are big only in the short eye rest; a break moves too little to need smoothing.
+                        .animation(kind == .eyeRest ? .linear(duration: 0.3) : nil, value: fraction)
+                    VStack(spacing: 6) {
+                        Text(kind == .eyeRest ? "\(engine.eyeRestRemaining)" : fmtClock(engine.remaining))
+                            .font(.system(size: 72, weight: .ultraLight, design: .rounded))
+                            .monospacedDigit()
+                        TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 4)) { ctx in
+                            let t = ctx.date.timeIntervalSinceReferenceDate + 0.05
+                            Text(t.truncatingRemainder(dividingBy: 8) < 4 ? "Breathe in" : "Breathe out")
                                 .font(.callout).opacity(0.65)
                         }
                     }

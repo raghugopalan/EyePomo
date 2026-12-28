@@ -308,27 +308,31 @@ final class PomodoroEngine: ObservableObject {
         // Before anything that ran out overnight gets finished and logged as today.
         checkNewDay(now)
         if eyeRestActive, let e = eyeEnd {
-            eyeRestRemaining = max(0, Int(e.timeIntervalSince(now).rounded(.up)))
+            let left = max(0, Int(e.timeIntervalSince(now).rounded(.up)))
+            if left != eyeRestRemaining { eyeRestRemaining = left }
             if now >= e { endEyeRest(sound: true) }
         }
         checkReturn(now)
         guard isRunning, let end = endDate else { return }
-        remaining = max(0, end.timeIntervalSince(now))
+        // Publish only when a shown second changes: every publish redraws the app.
+        let left = max(0, end.timeIntervalSince(now))
+        if left <= 0 || left.rounded(.up) != remaining.rounded(.up) { remaining = left }
 
         if phase == .focus, settings.eyeRuleEnabled, let n = nextEyeAt {
-            let elapsed = total - remaining
-            nextEyeIn = n < total - 60 ? n - elapsed : nil
+            let elapsed = total - left
+            let eye = n < total - 60 ? n - elapsed : nil
+            if eye?.rounded(.up) != nextEyeIn?.rounded(.up) { nextEyeIn = eye }
             if elapsed >= n {
                 // Missed while the screen was off (off-screen mode): no catch-up rest.
                 let missed = elapsed - n > 30
-                if !missed && !screensAsleep && remaining > 60 && !eyeRestActive { startEyeRest() }
+                if !missed && !screensAsleep && left > 60 && !eyeRestActive { startEyeRest() }
                 nextEyeAt = (missed ? elapsed : n) + Double(max(1, settings.eyeIntervalMinutes) * 60)
             }
-        } else {
+        } else if nextEyeIn != nil {
             nextEyeIn = nil
         }
 
-        if remaining <= 0 { finish(natural: true, endedAt: end) }
+        if left <= 0 { finish(natural: true, endedAt: end) }
     }
 
     private func finish(natural: Bool, endedAt: Date) {
